@@ -187,6 +187,8 @@ if [ $1 -eq 0 ]; then
         rm -f /etc/openli/.intercept-encrypt
         rm -f /etc/openli/integrity-key.pem
         rm -f /etc/openli/integrity-public.pem
+        rm -f /var/lib/openli/clients.db
+        rm -f /etc/openli/clientdb.phrase
 fi
 
 %postun provisioner
