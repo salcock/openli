@@ -151,6 +151,16 @@ if [ ! -f /etc/openli/.intercept-encrypt ]; then
         chmod 0640 /etc/openli/.intercept-encrypt
 fi
 
+if [ ! -f /etc/openli/clientdb.phrase ]; then
+        # Set up password for the client tracking database
+        s=""
+        until s+=$(dd bs=64 count=1 if=/dev/urandom 2>/dev/null | LC_ALL=C tr -cd 'a-zA-Z0-9')
+             ((${#s} >= 32)); do :; done
+        CLIENTPHRASE=${s:0:32}
+        echo ${CLIENTPHRASE} > /etc/openli/clientdb.phrase
+        chmod 0640 /etc/openli/clientdb.phrase
+fi
+
 if [ ! -f /etc/openli/integrity-key.pem ]; then
     openssl genpkey -algorithm ED448 -out /etc/openli/integrity-key.pem
     openssl pkey -in /etc/openli/integrity-key.pem -pubout -out /etc/openli/integrity-public.pem
