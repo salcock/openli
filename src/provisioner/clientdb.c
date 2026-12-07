@@ -951,8 +951,13 @@ known_client_t *_fetch_all_clients(provision_state_t *state,
 
     rows = 0;
 
+    if (state->clientdb == NULL) {
+        return NULL;
+    }
+
     rc = sqlite3_prepare_v2(state->clientdb, select_sql, -1, &sel_stmt, NULL);
     if (rc != SQLITE_OK) {
+        logger(LOG_INFO, "OpenLI Provisioner: failed to prepare SQL statement to fetch all clients: %s", sqlite3_errmsg(state->clientdb));
         return NULL;
     }
 

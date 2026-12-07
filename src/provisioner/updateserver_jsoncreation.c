@@ -529,6 +529,36 @@ static inline struct json_object *openli_json_object_new_uint64(uint64_t val) {
 }
 #endif
 
+static json_object *convert_mediator_to_json(prov_mediator_t *med) {
+    json_object *jobj;
+    json_object *medid, *ipaddress, *firstseen, *lastseen, *config;
+
+    medid = ipaddress = firstseen = lastseen = NULL;
+
+    jobj = json_object_new_object();
+
+    medid = openli_json_object_new_uint64(med->mediatorid);
+    json_object_object_add(jobj, "mediatorid", medid);
+
+    if (med->client && med->client->ipaddress) {
+        ipaddress = json_object_new_string(med->client->ipaddress);
+        json_object_object_add(jobj, "ipaddress", ipaddress);
+    }
+
+    if (med->jsonconfig) {
+        config = json_object_new_string(med->jsonconfig);
+        json_object_object_add(jobj, "configuration", config);
+    }
+
+    firstseen = openli_json_object_new_uint64(med->firstseen);
+    json_object_object_add(jobj, "firstseen", firstseen);
+
+    lastseen = openli_json_object_new_uint64(med->lastseen);
+    json_object_object_add(jobj, "lastseen", lastseen);
+
+    return jobj;
+}
+
 static json_object *convert_client_to_json(known_client_t *c) {
     json_object *jobj;
     json_object *medid, *ipaddress, *firstseen, *lastseen, *colname, *config;
@@ -716,13 +746,25 @@ json_object *get_known_mediators(update_con_info_t *cinfo UNUSED,
     known_client_t *meds;
     size_t medcount, i;
     prov_mediator_t *connected;
+    prov_mediator_t *med, *tmp;
+
+    jarray = json_object_new_array();
+
+    if (state->clientdb == NULL) {
+        HASH_ITER(hh, state->mediators, med, tmp) {
+            jobj = convert_mediator_to_json(med);
+            json_object_object_add(jobj, "status",
+                    json_object_new_string("connected"));
+            json_object_array_add(jarray, jobj);
+        }
+        return jarray;
+    }
 
     meds = fetch_all_mediator_clients(state, &medcount);
     if (!meds || medcount == 0) {
-        return NULL;
+        return jarray;
     }
 
-    jarray = json_object_new_array();
     for (i = 0; i < medcount; i++) {
         HASH_FIND(hh, state->mediators, &(meds[i].medid),
                 sizeof(meds[i].medid), connected);
