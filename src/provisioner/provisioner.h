@@ -46,6 +46,8 @@
 #define DEFAULT_INTERCEPT_CONFIG_FILE "/etc/openli/running-intercept-config.yaml"
 
 #define DEFAULT_ENCPASSFILE_LOCATION "/etc/openli/.intercept-encrypt"
+#define DEFAULT_CLIENTDB_LOCATION "/var/lib/openli/clients.db"
+#define DEFAULT_CLIENTDB_PASS_LOCATION "/etc/openli/clientdb.phrase"
 
 #ifndef MHD_SOCKET_DEFINED
 typedef int MHD_socket;
@@ -433,7 +435,12 @@ typedef struct prov_state {
     char *restauthkey;
     void *authdb;
 
-    uint8_t clientdbenabled;
+    /** A flag indicating whether known mediators and collectors should be
+     *  tracked in a local sqlite3 database
+     */
+    uint8_t disable_clientdb;
+
+    uint8_t clientdb_active;
     char *clientdbfile;
     char *clientdbkey;
     void *clientdb;

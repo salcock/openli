@@ -9,6 +9,7 @@ case "$1" in
         rm -f /etc/openli/*.yaml
         rm -f /etc/openli/integrity-key.pem
         rm -f /etc/openli/integrity-public.pem
+        rm -f /etc/openli/clientdb.phrase
 
         ;;
         remove|upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)

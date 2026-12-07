@@ -265,7 +265,7 @@ int init_clientdb(provision_state_t *state) {
     }
 
     logger(LOG_INFO, "OpenLI provisioner: client tracking database enabled.");
-    state->clientdbenabled = 1;
+    state->clientdb_active = 1;
     rc = 1;
 #else
     state->clientdb = NULL;
@@ -276,7 +276,7 @@ endofinit:
     if (rc == -1) {
         sqlite3_close(state->clientdb);
         state->clientdb = NULL;
-        state->clientdbenabled = 0;
+        state->clientdb_active = 0;
     }
     return rc;
 }

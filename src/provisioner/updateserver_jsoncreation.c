@@ -529,6 +529,36 @@ static inline struct json_object *openli_json_object_new_uint64(uint64_t val) {
 }
 #endif
 
+static json_object *convert_collector_to_json(prov_collector_t *col) {
+    json_object *jobj;
+    json_object *name, *ipaddress, *firstseen, *lastseen, *config;
+
+    name = ipaddress = firstseen = lastseen = NULL;
+
+    jobj = json_object_new_object();
+
+    name = json_object_new_string(col->identifier);
+    json_object_object_add(jobj, "name", name);
+
+    if (col->client && col->client->ipaddress) {
+        ipaddress = json_object_new_string(col->client->ipaddress);
+        json_object_object_add(jobj, "ipaddress", ipaddress);
+    }
+
+    if (col->jsonconfig) {
+        config = json_object_new_string(col->jsonconfig);
+        json_object_object_add(jobj, "configuration", config);
+    }
+
+    firstseen = openli_json_object_new_uint64(col->firstseen);
+    json_object_object_add(jobj, "firstseen", firstseen);
+
+    lastseen = openli_json_object_new_uint64(col->lastseen);
+    json_object_object_add(jobj, "lastseen", lastseen);
+
+    return jobj;
+}
+
 static json_object *convert_mediator_to_json(prov_mediator_t *med) {
     json_object *jobj;
     json_object *medid, *ipaddress, *firstseen, *lastseen, *config;
@@ -653,9 +683,20 @@ json_object *get_known_collectors(update_con_info_t *cinfo UNUSED,
     x2x3_listener_t *x2x3;
     collector_udp_sink_t *sinks;
     known_client_t *cols;
-    prov_collector_t *connected;
+    prov_collector_t *connected, *col, *tmp;
 
     jarray = json_object_new_array();
+
+    if (state->clientdb == NULL) {
+        HASH_ITER(hh, state->collectors, col, tmp) {
+            jobj = convert_collector_to_json(col);
+            json_object_object_add(jobj, "status",
+                    json_object_new_string("connected"));
+            json_object_array_add(jarray, jobj);
+        }
+        return jarray;
+    }
+
     cols = fetch_all_collector_clients(state, &colcount);
     if (!cols || colcount == 0) {
         return jarray;

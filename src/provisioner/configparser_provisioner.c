@@ -1758,6 +1758,14 @@ static int provisioning_parser(void *arg, yaml_document_t *doc UNUSED,
 
     if (key->type == YAML_SCALAR_NODE &&
             value->type == YAML_SCALAR_NODE &&
+            strcasecmp((char *)key->data.scalar.value,
+                    "disableclientdb") == 0) {
+        state->disable_clientdb = config_check_onoff(
+                (char *)value->data.scalar.value);
+    }
+
+    if (key->type == YAML_SCALAR_NODE &&
+            value->type == YAML_SCALAR_NODE &&
             strcasecmp((char *)key->data.scalar.value, "clientdbfile") == 0) {
         SET_CONFIG_STRING_OPTION(state->clientdbfile, value);
     }

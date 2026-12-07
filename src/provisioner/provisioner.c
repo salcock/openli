@@ -396,6 +396,7 @@ int init_prov_state(provision_state_t *state, char *configfile,
     state->clientdbfile = NULL;
     state->clientdbkey = NULL;
     state->clientdb = NULL;
+    state->disable_clientdb = 0;
     state->authdb = NULL;
     state->integrity_sign_private_key = NULL;
     state->integrity_sign_private_key_location = NULL;
@@ -406,6 +407,34 @@ int init_prov_state(provision_state_t *state, char *configfile,
         logger(LOG_INFO, "OpenLI provisioner: error while parsing provisioner config in %s", configfile);
         return -1;
     }
+
+    if (!state->disable_clientdb && state->clientdbfile == NULL) {
+        state->clientdbfile = strdup(DEFAULT_CLIENTDB_LOCATION);
+    }
+
+    if (!state->disable_clientdb && state->clientdbkey == NULL) {
+        FILE *fp;
+        char line[1024];
+        char *trimmed;
+
+        fp = fopen(DEFAULT_CLIENTDB_PASS_LOCATION, "r");
+        if (!fp) {
+            logger(LOG_INFO, "OpenLI provisioner: no client DB key specified in config and the default passphrase file does not exist in /etc/openli -- disabling client database");
+            state->disable_clientdb = 1;
+        } else {
+            if (fgets(line, sizeof(line), fp) != NULL) {
+                trimmed = ltrim(line);
+                if (trimmed) {
+                    trimmed = rtrim(trimmed);
+                }
+                if (trimmed) {
+                    state->clientdbkey = strdup(trimmed);
+                }
+            }
+            fclose(fp);
+        }
+    }
+
 
     if (state->encrypt_intercept_config && state->encpassfile == NULL) {
         logger(LOG_INFO, "OpenLI provisioner: configuration requested that intercept config file be encrypted, but no key has been provided via the -K option!");
@@ -2389,7 +2418,8 @@ int main(int argc, char *argv[]) {
         goto endprovisioner;
     }
 
-    if (provstate.clientdbfile && provstate.clientdbkey) {
+    if (provstate.clientdbfile && provstate.clientdbkey &&
+            !provstate.disable_clientdb) {
 #ifdef HAVE_SQLCIPHER
         if (init_clientdb(&provstate) <= 0) {
             logger(LOG_INFO, "OpenLI provisioner: error while opening client tracker database");

@@ -1217,6 +1217,7 @@ static inline void replace_clientdb_config(provision_state_t *currstate,
     }
     currstate->clientdbfile = newstate->clientdbfile;
     currstate->clientdbkey = newstate->clientdbkey;
+    currstate->disable_clientdb = newstate->disable_clientdb;
     newstate->clientdbfile = NULL;
     newstate->clientdbkey = NULL;
 }
@@ -1239,19 +1240,47 @@ static inline void replace_restauth_config(provision_state_t *currstate,
 static int reload_clientdb_config(provision_state_t *currstate,
         provision_state_t *newstate) {
 
-    if (currstate->clientdbenabled == 0 &&
-            (newstate->clientdbfile == NULL || newstate->clientdbkey == NULL)
+    FILE *fp;
+    char line[1024];
+    char *trimmed;
+
+    if (newstate->disable_clientdb == 0 && newstate->clientdbfile == NULL) {
+        newstate->clientdbfile = strdup(DEFAULT_CLIENTDB_LOCATION);
+    }
+
+    if (newstate->disable_clientdb == 0 && newstate->clientdbkey == NULL) {
+        fp = fopen(DEFAULT_CLIENTDB_PASS_LOCATION, "r");
+        if (!fp) {
+            logger(LOG_INFO, "OpenLI provisioner: no client DB key specified in config and the default passphrase file does not exist in /etc/openli -- disabling client database");
+            newstate->disable_clientdb = 1;
+        } else {
+            if (fgets(line, sizeof(line), fp) != NULL) {
+                trimmed = ltrim(line);
+                if (trimmed) {
+                    trimmed = rtrim(trimmed);
+                }
+                if (trimmed) {
+                    newstate->clientdbkey = strdup(trimmed);
+                }
+            }
+            fclose(fp);
+        }
+    }
+
+    if (currstate->clientdb_active == 0 &&
+            (newstate->clientdbfile == NULL || newstate->clientdbkey == NULL ||
+             newstate->disable_clientdb)
             ) {
         /* tracking was disabled and the new config doesn't change that */
         logger(LOG_INFO, "OpenLI provisioner: Client tracking will remain disabled.");
         return 0;
     }
 
-    if (currstate->clientdbenabled == 0) {
+    if (currstate->clientdb_active == 0) {
         /* tracking was disabled and the new config wants to enable it */
         replace_clientdb_config(currstate, newstate);
     } else {
-        if (newstate->clientdbfile == NULL || newstate->clientdbkey == NULL) {
+        if (newstate->disable_clientdb) {
             /* tracking was enabled and now it has been disabled */
             replace_clientdb_config(currstate, newstate);
         } else if (strcmp(currstate->clientdbfile,
@@ -1266,7 +1295,8 @@ static int reload_clientdb_config(provision_state_t *currstate,
         }
     }
 
-    if (currstate->clientdbfile && currstate->clientdbkey) {
+    if (currstate->clientdbfile && currstate->clientdbkey &&
+            currstate->disable_clientdb == 0) {
 #ifdef HAVE_SQLCIPHER
         if (init_clientdb(currstate) < 0) {
             logger(LOG_INFO, "OpenLI provisioner: error while opening client tracking database");
@@ -1275,11 +1305,12 @@ static int reload_clientdb_config(provision_state_t *currstate,
 #else
         logger(LOG_INFO, "OpenLI provisioner: Client tracking database options are set, but your OpenLI provisioner was not built with SQLCipher support.");
         logger(LOG_INFO, "OpenLI provisioner: Client tracking will not occur.");
-        currstate->clientdbenabled = 0;
+        currstate->clientdb_active = 0;
 #endif
     } else {
         logger(LOG_INFO, "OpenLI provisioner: Client tracking has been disabled");
-        currstate->clientdbenabled = 0;
+        close_clientdb(currstate);
+        currstate->clientdb_active = 0;
     }
 
     return 1;
