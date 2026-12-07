@@ -684,14 +684,27 @@ json_object *get_known_collectors(update_con_info_t *cinfo UNUSED,
     collector_udp_sink_t *sinks;
     known_client_t *cols;
     prov_collector_t *connected, *col, *tmp;
+    int is_connected = 0;
+    prov_sock_state_t *cs;
 
     jarray = json_object_new_array();
 
     if (state->clientdb == NULL) {
         HASH_ITER(hh, state->collectors, col, tmp) {
+            is_connected = 0;
             jobj = convert_collector_to_json(col);
+            if (col->client && col->client->state) {
+                cs = (prov_sock_state_t *)(col->client->state);
+                if (!cs->halted && cs->trusted) {
+                    is_connected = 1;
+                }
+            }
             json_object_object_add(jobj, "status",
-                    json_object_new_string("connected"));
+                    json_object_new_string(is_connected ? "connected" : "offline"));
+            json_object_object_add(jobj, "x2x3listeners",
+                    json_object_new_array());
+            json_object_object_add(jobj, "udpsinks",
+                    json_object_new_array());
             json_object_array_add(jarray, jobj);
         }
         return jarray;
@@ -703,6 +716,7 @@ json_object *get_known_collectors(update_con_info_t *cinfo UNUSED,
     }
 
     for (i = 0; i < colcount; i++) {
+        is_connected = 0;
         jobj = convert_client_to_json(&(cols[i]));
 
         if (cols[i].colname) {
@@ -712,8 +726,15 @@ json_object *get_known_collectors(update_con_info_t *cinfo UNUSED,
             connected = NULL;
         }
 
+        if (connected && connected->client && connected->client->state) {
+            cs = (prov_sock_state_t *)(connected->client->state);
+            if (!cs->halted && cs->trusted) {
+                is_connected = 1;
+            }
+        }
+
         json_object_object_add(jobj, "status",
-                json_object_new_string(connected ? "connected": "offline"));
+                json_object_new_string(is_connected ? "connected": "offline"));
 
         x2x3obj = json_object_new_array();
         sinkobj = json_object_new_array();
@@ -788,14 +809,23 @@ json_object *get_known_mediators(update_con_info_t *cinfo UNUSED,
     size_t medcount, i;
     prov_mediator_t *connected;
     prov_mediator_t *med, *tmp;
+    int is_connected = 0;
+    prov_sock_state_t *cs;
 
     jarray = json_object_new_array();
 
     if (state->clientdb == NULL) {
         HASH_ITER(hh, state->mediators, med, tmp) {
+            is_connected = 0;
             jobj = convert_mediator_to_json(med);
+            if (med->client && med->client->state) {
+                cs = (prov_sock_state_t *)(med->client->state);
+                if (!cs->halted && cs->trusted) {
+                    is_connected = 1;
+                }
+            }
             json_object_object_add(jobj, "status",
-                    json_object_new_string("connected"));
+                    json_object_new_string(is_connected ? "connected": "offline"));
             json_object_array_add(jarray, jobj);
         }
         return jarray;
@@ -807,12 +837,19 @@ json_object *get_known_mediators(update_con_info_t *cinfo UNUSED,
     }
 
     for (i = 0; i < medcount; i++) {
+        is_connected = 0;
         HASH_FIND(hh, state->mediators, &(meds[i].medid),
                 sizeof(meds[i].medid), connected);
 
         jobj = convert_client_to_json(&(meds[i]));
+        if (connected && connected->client && connected->client->state) {
+            cs = (prov_sock_state_t *)(connected->client->state);
+            if (!cs->halted && cs->trusted) {
+                is_connected = 1;
+            }
+        }
         json_object_object_add(jobj, "status",
-                json_object_new_string(connected ? "connected" : "offline"));
+                json_object_new_string(is_connected ? "connected" : "offline"));
         json_object_array_add(jarray, jobj);
         free_known_client(&(meds[i]), 0);
     }
