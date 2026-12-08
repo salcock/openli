@@ -2422,9 +2422,9 @@ int main(int argc, char *argv[]) {
             !provstate.disable_clientdb) {
 #ifdef HAVE_SQLCIPHER
         if (init_clientdb(&provstate) <= 0) {
-            logger(LOG_INFO, "OpenLI provisioner: error while opening client tracker database");
-            ret = -1;
-            goto endprovisioner;
+            logger(LOG_INFO, "OpenLI provisioner: error while opening client tracker database, disabling client tracking");
+            provstate.disable_clientdb = 1;
+            provstate.clientdb_active = 0;
         }
 #else
         logger(LOG_INFO, "OpenLI provisioner: Client tracking database options are set, but you have not built OpenLI with sqlcipher support.");
