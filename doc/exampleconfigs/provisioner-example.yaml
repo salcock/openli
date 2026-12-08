@@ -63,3 +63,25 @@ integrity-signing-private-key: /etc/openli/integrity-key.pem
 # without authentication.
 
 # restauthkey: mydbpassphrase
+
+# Location of the SQLite3 database where the provisioner keeps track of
+# all collectors and mediators that have connected to it. The information
+# in this Client database persists across provisioner restarts, so it can be
+# used to determine whether components are offline or missing.
+# clientdbfile: /var/lib/openli/clients.db
+
+# The passphrase for encrypting and decrypting the Client database. If the
+# Client database does not exist prior to starting the provisioner, it will
+# be created and the passphrase provided here will be used to encrypt it. If
+# the option is excluded, the provisioner will attempt to read a passphrase
+# from /etc/openli/clientdb.phrase. If that file also does not exist, then
+# the Client database will be disabled.
+
+# clientdbkey: "replacewithasecurekey"
+
+# If set to yes, the provisioner will not create, connect to, update, or query
+# the Client database. REST API responses to requests for known collectors or
+# mediators will only include those components that the provisioner has seen
+# since it was last restarted.
+
+# disableclientdb: no

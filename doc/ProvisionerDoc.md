@@ -509,6 +509,29 @@ See https://github.com/OpenLI-NZ/openli/wiki/Integrity-Checks for more
 information on how to create a key and enable Integrity Checks for a
 particular agency.
 
+The provisioner also maintains an SQLite3 database of all collectors and
+mediators that have connected to it, as well as their configuration and when
+those components were last seen. The primary purpose of this client database is
+to support the REST API endpoints that allow you to query the status of your
+OpenLI components and inspect their current state.
+
+As of version 1.1.24, this database is enabled by default. Unless explicitly
+configured otherwise, the provisioner will store this database in
+`/var/lib/openli/clients.db` and use the contents of
+`/etc/openli/clientdb.phrase` as the passphrase for accessing the encrypted
+database contents. If no passphrase is explicitly configured and
+`/etc/openli/clientdb.phrase` does not exist, then the client database will
+be automatically disabled.
+
+You can override this behaviour using the following options:
+
+* `disableclientdb` -- if set to true, disables the client database entirely,
+                       only local in-memory state is used to service REST API
+                       requests.
+* `clientdbfile`    -- the location of the SQLite3 database file where the
+                       component information is stored.
+* `clientdbkey`     -- the passphrase needed to decrypt the client database.
+
 ### Intercept Configuration Syntax
 Intercept configuration, i.e. current intercepts, recipient agencies and
 special servers, is stored in a separate YAML file. Ideally, a user would
