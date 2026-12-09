@@ -78,7 +78,8 @@ static openli_sip_identity_t *sipid_matches_target(libtrace_list_t *targets,
             continue;
         }
 
-        if (x->realm == NULL || strcmp(x->realm, sipid->realm) == 0) {
+        if (x->realm == NULL || (sipid->realm != NULL &&
+                strcmp(x->realm, sipid->realm) == 0)) {
             return x;
         }
     }

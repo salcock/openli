@@ -964,8 +964,7 @@ static void post_disable_unconfirmed_voip_target(openli_sip_identity_t *sipid,
                 cinptr->callid);
         HASH_FIND(hh, v->active_cins, rtpkey, strlen(rtpkey), thisrtp);
         if (thisrtp) {
-            HASH_DELETE(hh, v->active_cins, thisrtp);
-            free_single_rtpstream(thisrtp);
+            halt_expired_rtpstream(sipworker, thisrtp);
         }
 
         if (cinptr->msg) {
@@ -1249,7 +1248,7 @@ static int sip_worker_process_sync_thread_message(
         if (msg->type == OPENLI_EXPORT_PROVISIONER_MESSAGE) {
             if (sip_worker_handle_provisioner_message(sipworker, msg) < 0) {
                 free(msg);
-                return -1;
+                continue;
             }
         }
 

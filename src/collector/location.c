@@ -99,6 +99,11 @@ int parse_e_utran_fdd_field(const char *field, openli_location_t **loc,
 
     e_utran_cell_id_t cellid;
 
+    *loc_cnt = 0;
+    if (field == NULL) {
+        return 0;
+    }
+
     if (strlen(field) < 6) {
         return -1;
     }

@@ -329,6 +329,9 @@ static int _add_sip_fragment(openli_sip_parser_t *p,
         p->sipalloced = 1;
         p->siplen = fraglen - (tcp->doff * 4);
         p->sipoffset = (tcp->doff * 4);
+        p->fragment_packets = packets;
+        p->fragment_packet_count = pkt_cnt;
+        p->thisstream = NULL;
         return SIP_ACTION_REASSEMBLE_IPFRAG;
     }
 
@@ -388,7 +391,7 @@ int add_sip_packet_to_parser(openli_sip_parser_t **parser,
 
     char *completefrag = NULL;
     uint8_t proto, moreflag, isfrag;
-    int ret;
+    int ret, i;
     openli_sip_parser_t *p;
     uint16_t fragoff, fraglen;
     struct timeval tstamp;
@@ -481,6 +484,16 @@ int add_sip_packet_to_parser(openli_sip_parser_t **parser,
         assert(ipstream != NULL);
         ret = _add_sip_fragment(p, ipstream, completefrag, fraglen, &tstamp,
                 packets, pkt_cnt);
+        if (ret != SIP_ACTION_REASSEMBLE_IPFRAG) {
+            if (completefrag) free(completefrag);
+            if (pkt_cnt > 0 && packets) {
+                for (i = 0; i < pkt_cnt; i++) {
+                    trace_destroy_packet(packets[i]);
+                }
+                free(packets);
+            }
+        }
+
         remove_ipfrag_reassemble_stream(p->ipreass, ipstream);
         return ret;
     }
@@ -1187,7 +1200,7 @@ int get_sip_paccess_network_info(openli_sip_parser_t *parser,
     /* access-type */
     if (strcasecmp(tok, "3GPP-E-UTRAN-FDD") == 0) {
         tok = strtok(NULL, ";");
-        if (parse_e_utran_fdd_field(tok, loc, loc_cnt) < 0) {
+        if (tok != NULL && parse_e_utran_fdd_field(tok, loc, loc_cnt) < 0) {
             free(copy);
             return -1;
         }

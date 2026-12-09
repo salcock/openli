@@ -81,7 +81,7 @@ static int mask_sms_submit_tpdu(uint8_t *ptr, uint8_t len) {
      */
     if (((*ptr) & 0x70) == 0x50) {
         /* alphanumeric */
-        ptr += (1 + (int)(ceil((7 * len) / 8)));
+        ptr += (1 + (int)(ceil((7 * (double)da_len) / 8)));
     } else {
         ptr += (1 + (int)(ceil(((double)da_len) / 2)));
     }
@@ -93,6 +93,10 @@ static int mask_sms_submit_tpdu(uint8_t *ptr, uint8_t len) {
     /* TP-PID, can just skip */
     ptr ++;
 
+    if (ptr >= start + len) {
+        return 0;
+    }
+
     /* TP-DCS, for now just pray we don't get anything other than the
      * default GSM 7 bit alphabet using class 0 */
     if (*ptr != 0) {
@@ -101,6 +105,9 @@ static int mask_sms_submit_tpdu(uint8_t *ptr, uint8_t len) {
         return 0;
     }
     ptr ++;
+    if (ptr - start >= len) {
+        return 0;
+    }
 
     if (tp_vp_fmt != 0) {
         /* A TP-VP header is present... */
@@ -151,10 +158,11 @@ int mask_sms_message_content(uint8_t *sipstart, uint16_t siplen) {
 
     uint8_t *bodystart;
     size_t bodylen = 0;
-    uint8_t *ptr;
+    uint8_t *ptr, *end;
     uint8_t msgtype;
     uint8_t len;
 
+    end = sipstart + siplen;
     bodystart = (uint8_t *)(memmem(sipstart, siplen, "\r\n\r\n", 4));
     if (bodystart == NULL) {
         return 0;
@@ -169,6 +177,9 @@ int mask_sms_message_content(uint8_t *sipstart, uint16_t siplen) {
     }
 
     ptr = bodystart + 4;
+    if (ptr + 2 > end) {
+        return 0;
+    }
     /* RP-Message Type */
     msgtype = *ptr;
     ptr ++;
@@ -185,6 +196,10 @@ int mask_sms_message_content(uint8_t *sipstart, uint16_t siplen) {
     /* Originator Address -- should be a single byte 0x00 if MS-to-N,
      * otherwise 1 byte length field + contents.
      */
+    if (ptr >= end) {
+        return 0;
+    }
+
     if (msgtype == RP_MESSAGE_TYPE_DATA_MS_TO_N) {
         if (*ptr != 0x00) {
             /* log an error? */
@@ -195,10 +210,10 @@ int mask_sms_message_content(uint8_t *sipstart, uint16_t siplen) {
         ptr ++;
     } else {
         len = *ptr;
-        if (len >= bodylen - (ptr - bodystart)) {
+        if (len >= (size_t)(end - ptr)) {
             logger(LOG_INFO,
                 "OpenLI: bogus length for originator address when parsing SMS Data: %u vs %u",
-                len, bodylen - (ptr - bodystart));
+                len, (size_t)(end - ptr));
             return 0;
         }
         ptr += (len + 1);
@@ -207,6 +222,10 @@ int mask_sms_message_content(uint8_t *sipstart, uint16_t siplen) {
     /* Destination Address -- should be a single byte 0x00 if N-to-MS (I think),
      * otherwise 1 byte length field + contents.
      */
+    if (ptr >= end) {
+        return 0;
+    }
+
     if (msgtype == RP_MESSAGE_TYPE_DATA_N_TO_MS) {
         if (*ptr != 0x00) {
             /* log an error? */
@@ -217,10 +236,10 @@ int mask_sms_message_content(uint8_t *sipstart, uint16_t siplen) {
         ptr ++;
     } else {
         len = *ptr;
-        if (len >= bodylen - (ptr - bodystart)) {
+        if (len >= (size_t)(end - ptr)) {
             logger(LOG_INFO,
                 "OpenLI: bogus length for destination address when parsing SMS Data: %u vs %u",
-                len, bodylen - (ptr - bodystart));
+                len, (size_t)(end - ptr));
             return 0;
         }
         ptr += (len + 1);
@@ -228,14 +247,18 @@ int mask_sms_message_content(uint8_t *sipstart, uint16_t siplen) {
 
     /* RP-User Data */
     /* First byte is the length */
-    len = *ptr;
-    if (len > bodylen - (ptr - bodystart)) {
-        logger(LOG_INFO,
-                "OpenLI: bogus length for user data when parsing SMS Data: %u vs %u",
-                len, bodylen - (ptr - bodystart));
+    if (ptr >= end) {
         return 0;
     }
+
+    len = *ptr;
     ptr ++;
+    if (len == 0 || len > (size_t)(end - ptr)) {
+        logger(LOG_INFO,
+                "OpenLI: bogus length for user data when parsing SMS Data: %u vs %u",
+                len, (size_t)(end - ptr));
+        return 0;
+    }
 
     /* TPDU Message Type Indicator is the bottom 2 bits */
     if (((*ptr) & 0x03) == 0x01) {

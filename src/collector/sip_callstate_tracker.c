@@ -38,6 +38,7 @@ static void destroy_voice_call(shared_voice_call_state_t *state,
     /** Assumes the write lock is already held before calling the function! */
 
     voice_callid_t *id, *tmp;
+    intercepted_callid_t *kc;
 
     if (vc->sessionid) {
         HASH_DELETE(hh_sessionid, state->cept_calls_by_sessionid, vc);
@@ -48,6 +49,14 @@ static void destroy_voice_call(shared_voice_call_state_t *state,
 
     HASH_ITER(hh, vc->callids, id, tmp) {
         HASH_DELETE(hh, vc->callids, id);
+
+        HASH_FIND(hh, state->known_callids, id->callid, strlen(id->callid), kc);
+        if (kc) {
+            HASH_DELETE(hh, state->known_callids, kc);
+            free(kc->callid);
+            free(kc);
+        }
+
         free(id->callid);
         free(id);
     }
@@ -243,7 +252,7 @@ static void update_voice_call_identifiers(shared_voice_call_state_t *state,
             HASH_DELETE(hh_sessionid, state->cept_calls_by_sessionid, vc);
             free(vc->sessionid);
         }
-        vc->sessionid = sessionid;
+        vc->sessionid = strdup(sessionid);
         HASH_ADD_KEYPTR(hh_sessionid, state->cept_calls_by_sessionid,
                 vc->sessionid, strlen(vc->sessionid), vc);
     }
