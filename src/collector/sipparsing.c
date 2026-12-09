@@ -453,6 +453,9 @@ int add_sip_packet_to_parser(openli_sip_parser_t **parser,
             }
             return SIP_ACTION_ERROR;
         }
+        if (ret == 2) {
+            return SIP_ACTION_IGNORE;
+        }
         if (ret == 0) {
             ret = get_next_ip_reassembled(ipstream, &completefrag, &fraglen,
                     &proto, &packets, &pkt_cnt);

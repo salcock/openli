@@ -563,6 +563,12 @@ int update_ipfrag_reassemble_stream(ip_reassemble_stream_t *stream,
         return -1;
     }
 
+    if (((uint32_t)fragoff) + iprem > UINT16_MAX) {
+        // fragment offset is going to exceed 16 bit space, therefore
+        // it is probably bogus
+        return -1;
+    }
+
     HASH_FIND(hh, stream->fragments, &(fragoff), sizeof(fragoff), newfrag);
     if (!newfrag) {
         newfrag = (ip_reass_fragment_t *)calloc(1, sizeof(ip_reass_fragment_t));
@@ -585,14 +591,12 @@ int update_ipfrag_reassemble_stream(ip_reassemble_stream_t *stream,
             stream->packets[stream->pkt_cnt] = pkt;
             stream->pkt_cnt ++;
         }
+    } else {
+        return 2;
     }
 
+
     if (!moreflag) {
-        if (((uint32_t)newfrag->fragoff) + newfrag->length > UINT16_MAX) {
-            // fragment offset is going to exceed 16 bit space, therefore
-            // it is probably bogus
-            return -1;
-        }
         stream->endfrag = newfrag->fragoff + newfrag->length;
     }
     stream->sorted = 0;
@@ -636,19 +640,13 @@ int update_tcp_reassemble_stream(tcp_reassemble_stream_t *stream,
             free(existing->content);
             free(existing);
         }
-        if (pkt && stream->pkt_cnt > 0) {
-            if (stream->packets[stream->pkt_cnt - 1] != NULL) {
-                trace_destroy_packet(stream->packets[stream->pkt_cnt - 1]);
-            }
-            stream->packets[stream->pkt_cnt - 1] = pkt;
-        }
         /* Go around again -- if we are shorter, then this will add
          * the shorter segment in place of the one we just removed.
          * If we are longer, this should add a new segment containing
          * just the additional payload.
          */
         return update_tcp_reassemble_stream(stream, content, plen, seqno,
-                NULL, 0);
+                pkt, 0);
     } else {
 
         if (seq_cmp(seqno, stream->expectedseqno) < 0) {
@@ -759,7 +757,7 @@ int get_ipfrag_ports(ip_reassemble_stream_t *stream, uint16_t *src,
 
 int is_ip_reassembled(ip_reassemble_stream_t *stream) {
     ip_reass_fragment_t *iter, *tmp;
-    uint16_t expfrag = 0;
+    uint32_t expfrag = 0;
 
     if (stream == NULL) {
         return 0;
@@ -792,7 +790,7 @@ int get_next_ip_reassembled(ip_reassemble_stream_t *stream, char **content,
         int *pkt_cnt) {
 
     ip_reass_fragment_t *iter, *tmp;
-    uint16_t expfrag = 0;
+    uint32_t expfrag = 0;
 
     if (stream == NULL) {
         return 0;
