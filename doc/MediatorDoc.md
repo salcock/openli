@@ -190,4 +190,6 @@ The supported option keys are:
 * tlskey           -- the file containing an SSL key for the mediator
 * tlsca            -- the file containing the SSL certificate for the CA that
                       signed your mediator certificate
-
+* recordcountfreq  -- sets the frequency at which per-LIID statistics should
+                      be logged (in seconds). Default is 60. Set to 0 to
+                      disable statistic logging.
