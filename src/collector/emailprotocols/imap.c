@@ -92,6 +92,9 @@ struct compress_state {
     uint32_t outbufsize;
     uint32_t outreadoffset;
 
+    uint64_t total_in;
+    uint64_t total_out;
+
     z_stream stream;
 };
 
@@ -273,12 +276,13 @@ static void walk_fetch_reply(openli_email_worker_t *state,
     const char *ptr;
     //int r = 0;
     //char *extracted = NULL;
-    char *safecopy;
+    char *safecopy, *copy_end;
     int copylen;
 
     copylen = (end - search) + 1;
     safecopy = calloc(copylen, sizeof(char));
     memcpy(safecopy, search, (end - search));
+    copy_end = safecopy + (end - search);
 
     ptr = safecopy;
 
@@ -332,11 +336,13 @@ static void walk_fetch_reply(openli_email_worker_t *state,
                         // use any literal byte counts to skip ahead
                         char *endlit;
                         const char *data_start;
-                        long lit_len = strtoul(cursor + 1, &endlit, 10);
+                        unsigned long lit_len = strtoul(cursor + 1, &endlit,
+                                10);
 
                         if (*endlit == '}') {
                             data_start = strchr(endlit, '\n');
-                            if (data_start) {
+                            if (data_start && endlit != cursor + 1 && lit_len <=
+                                    (unsigned long)(copy_end - (data_start + 1))) {
                                 cursor = data_start + 1 + lit_len;
                                 continue;
                             }
@@ -389,11 +395,11 @@ static int complete_imap_fetch(openli_email_worker_t *state,
 }
 
 static int complete_imap_authentication(openli_email_worker_t *state,
-        emailsession_t *sess, imap_session_t *imapsess) {
+        imap_command_t *comm, emailsession_t *sess, imap_session_t *imapsess) {
 
-    imap_command_t *comm;
-
-    comm = &(imapsess->commands[imapsess->auth_command_index]);
+    if (comm == NULL || comm->imap_reply == NULL) {
+        return 0;
+    }
 
     if (strcmp(comm->imap_reply, "OK") == 0) {
         sess->currstate = OPENLI_IMAP_STATE_AUTHENTICATED;
@@ -507,6 +513,7 @@ static int update_saved_auth_command(imap_session_t *sess, char *replace,
     int replacelen;
     imap_command_t *comm = NULL;
     char *ptr;
+    size_t offset;
 
     if (sess->auth_command_index == -1) {
         logger(LOG_INFO, "OpenLI: %s missing IMAP auth command index?", sesskey);
@@ -531,6 +538,16 @@ static int update_saved_auth_command(imap_session_t *sess, char *replace,
     }
 
     replacelen = strlen(replace);
+    offset = (uint8_t *)ptr - comm->commbuffer;
+    if (offset + replacelen + 1 > (size_t)comm->commbufsize) {
+        /* not enough space in the buffer for our replacement */
+        if (extend_command_buffer(comm, (offset + replacelen + 1) - comm->commbufsize) < 0) {
+            logger(LOG_INFO, "OpenLI: failed to extend buffer to store replacement IMAP auth command %s, session %s\n", sess->auth_tag, sesskey);
+            return -1;
+        }
+        ptr = (char *)comm->commbuffer + offset;
+    }
+
     memcpy(ptr, replace, replacelen);
     ptr += replacelen;
 
@@ -695,6 +712,7 @@ static int decode_plain_auth_content(char *authmsg, imap_session_t *imapsess,
 
     crlf = strstr(authmsg, "\r\n");
     if (crlf == NULL) {
+        imapsess->auth_read_from += strlen(authmsg);
         return 0;
     }
 
@@ -717,6 +735,8 @@ static int decode_plain_auth_content(char *authmsg, imap_session_t *imapsess,
     base64_init_decodestate(&s);
     cnt = base64_decode_block(authmsg, strlen(authmsg), decoded, &s);
     if (cnt == 0) {
+        imapsess->auth_read_from += ((crlf - authmsg) + 2);
+        sess->client_octets += ((crlf - authmsg) + 2);
         free(decoded);
         return 0;
     }
@@ -1017,6 +1037,7 @@ static void reset_decompress_state(imap_session_t *imapsess) {
     if (imapsess->deflatebuffer) {
         free(imapsess->deflatebuffer);
     }
+    imapsess->deflatebuffer = NULL;
     imapsess->deflatebufsize = 0;
     imapsess->deflatebufused = 0;
 
@@ -1045,6 +1066,10 @@ static void reset_decompress_state(imap_session_t *imapsess) {
         free(imapsess->decompress_client.inbuffer);
         imapsess->decompress_client.inbuffer = NULL;
     }
+    imapsess->decompress_server.total_in = 0;
+    imapsess->decompress_server.total_out = 0;
+    imapsess->decompress_client.total_in = 0;
+    imapsess->decompress_client.total_out = 0;
 }
 
 static int _append_content_to_deflate_buffer(imap_session_t *imapsess,
@@ -1076,11 +1101,14 @@ static int _append_content_to_deflate_buffer(imap_session_t *imapsess,
     return 0;
 }
 
+#define MAX_IMAP_DECOMPRESSED_BYTES (1024 * 1024 * 128)
+
 static int append_compressed_content_to_imap_buffer(imap_session_t *imapsess,
         openli_email_captured_t *cap) {
 
     int status;
     struct compress_state *cs = NULL;
+    uint32_t outbytes = 0;
 
     if (cap->pkt_sender == OPENLI_EMAIL_PACKET_SENDER_CLIENT) {
         cs = &(imapsess->decompress_client);
@@ -1129,13 +1157,20 @@ static int append_compressed_content_to_imap_buffer(imap_session_t *imapsess,
 
     memcpy(cs->inbuffer + cs->inwriteoffset, cap->content, cap->msg_length);
     cs->inwriteoffset += cap->msg_length;
+    cs->total_in += cap->msg_length;
 
     cs->stream.next_in = cs->inbuffer + cs->inreadoffset;
     cs->stream.avail_in = cs->inwriteoffset - cs->inreadoffset;
 
+
     do {
         if (cs->stream.avail_in == 0) {
             break;
+        }
+
+        if (cs->total_out > MAX_IMAP_DECOMPRESSED_BYTES) {
+            logger(LOG_INFO, "OpenLI: inflate for a single command has exceeded the maximum allowed output size");
+            return -1;
         }
 
         cs->stream.next_out = cs->outbuffer + cs->outreadoffset;
@@ -1157,11 +1192,12 @@ static int append_compressed_content_to_imap_buffer(imap_session_t *imapsess,
                 return -1;
         }
 
+        outbytes = (cs->outbufsize - cs->outreadoffset) - cs->stream.avail_out;
         if (_append_content_to_imap_buffer(imapsess,
-            cs->outbuffer + cs->outreadoffset,
-            (cs->outbufsize - cs->outreadoffset) - cs->stream.avail_out) < 0) {
+            cs->outbuffer + cs->outreadoffset, outbytes) < 0) {
             return -1;
         }
+        cs->total_out += outbytes;
 
         cs->outreadoffset +=
                 ((cs->outbufsize - cs->outreadoffset) - cs->stream.avail_out);
@@ -1262,6 +1298,16 @@ static int parse_id_command(emailsession_t *sess, imap_session_t *imapsess) {
             val_end = ptr - 1;
         }
 
+        if (field_end < field_start || (size_t)(field_end - field_start) >=
+                sizeof(field_str)) {
+            continue;
+        }
+
+        if (val_end < val_start || (size_t)(val_end - val_start) >=
+                sizeof(val_str)) {
+            continue;
+        }
+
         memset(field_str, 0, 2048);
         memcpy(field_str, field_start, field_end - field_start);
         memset(val_str, 0, 2048);
@@ -1303,132 +1349,64 @@ static int parse_id_command(emailsession_t *sess, imap_session_t *imapsess) {
 }
 
 static int find_next_crlf(imap_session_t *sess, size_t start_index) {
-    int regres;
-    uint8_t *found = NULL;
-    uint8_t *openparent = NULL;
-    uint8_t *closeparent = NULL;
-    uint8_t *curly = NULL;
-    regmatch_t matches[1];
-    regex_t regex;
+    uint8_t *buf = sess->contbuffer;
+    size_t i = start_index;
     int nests = 0;
-    size_t rem;
+    char *endptr;
+    uint64_t toskip;
+    size_t bytes_rem;
 
-    if (regcomp(&regex, "\\{[0-9]+\\}", REG_EXTENDED) != 0) {
-        logger(LOG_INFO, "OpenLI: failed to compile regex pattern for matching curly braces in IMAP content?");
-        return -1;
-    }
-
-    if (sess->contbufused > start_index) {
-        rem = sess->contbufused - start_index;
-    } else {
+    if (sess->contbufused <= start_index) {
         return 0;
     }
 
-    sess->contbuffer[sess->contbufused] = '\0';
-    while (1) {
-        assert(nests >= 0);
+    while (i < sess->contbufused) {
         if (nests == 0) {
-            openparent = (uint8_t *)memmem(sess->contbuffer + start_index, rem,
-                    "(", 1);
-            found = (uint8_t *)memmem(sess->contbuffer + start_index, rem,
-                "\r\n", 2);
-
-            /* No open parenthesis, just need to check if we have \r\n */
-            if (openparent == NULL) {
-                break;
+            if (buf[i] == '\r' && i + 1 < sess->contbufused &&
+                    buf[i+1] == '\n') {
+                sess->contbufread = i + 2;
+                return 1;
             }
 
-            if (found && found < openparent) {
-                /* There is an open parenthesis, but it is after the next
-                 * \r\n so process the line break first.
-                 */
-                break;
-            }
-
-            /* Open parenthesis: we cannot look for \r\n until we've seen
-             * the matching close parenthesis.
-             */
-            nests ++;
-            start_index = (openparent - sess->contbuffer) + 1;
-
-        } else {
-            openparent = (uint8_t *)memmem(sess->contbuffer + start_index, rem,
-                    "(", 1);
-            closeparent = (uint8_t *)memmem(sess->contbuffer + start_index, rem,
-                    ")", 1);
-
-            regres = regexec(&regex,
-                    (const char *)sess->contbuffer + start_index, 1, matches,
-                    0);
-            if (regres == 0) {
-                curly = sess->contbuffer + start_index + matches[0].rm_so;
-            } else {
-                curly = NULL;
-            }
-
-            found = NULL;
-            if (openparent != NULL &&
-                    (closeparent == NULL || openparent < closeparent) &&
-                    (curly == NULL || openparent < curly)) {
-                /* Next interesting token is another nested open parenthesis,
-                 * so add another layer of nesting */
-
+            if (buf[i] == '(') {
                 nests ++;
-                start_index = (openparent - sess->contbuffer) + 1;
-            } else if (curly != NULL &&
-                    (closeparent == NULL || curly < closeparent)
-                    && (openparent == NULL || curly < openparent)) {
-                /* curly braces indicate a section containing some sort
-                 * of body content, and contain the length of the body
-                 * inside the braces. We want to skip over the entire
-                 * body and not try to parse it, because there could be
-                 * parentheses and curly braces in there that will mess
-                 * us up (especially if they're not balanced!).
-                 */
-                char *endptr = NULL;
-                unsigned long toskip;
-                size_t bytes_left;
-                toskip = strtoul((char *)(curly + 1), &endptr, 10);
+            }
 
-                bytes_left = sess->contbufused - ((uint8_t *)endptr - sess->contbuffer);
-                if (toskip >= bytes_left) {
-                    /* The whole section is not here yet, so we can't
-                     * skip it until it arrives */
-                    found = NULL;
-                    break;
+            i++;
+        } else {
+            if (buf[i] == '(') {
+                nests ++;
+                i++;
+            } else if (buf[i] == ')') {
+                if (nests == 0) {
+                    return 0;
+                }
+                nests --;
+                i++;
+            } else if (buf[i] == '{') {
+                size_t j = i + 1;
+                while (j < sess->contbufused &&
+                        isdigit((unsigned char)buf[j])) {
+                    j++;
                 }
 
-                start_index = (((uint8_t *)endptr + toskip)
-                        - sess->contbuffer) + 1;
+                if (j > i + 1 && j < sess->contbufused && buf[j] == '}') {
+                    endptr = NULL;
+                    toskip = strtoul((char *)(buf + i + 1), &endptr, 10);
+                    bytes_rem = sess->contbufused - j;
 
-            } else if (closeparent != NULL &&
-                    (openparent == NULL || closeparent < openparent) &&
-                    (curly == NULL || closeparent < curly)) {
-                /* A close parenthesis means that our innermost nested
-                 * parentheses are now balanced.
-                 */
-                nests --;
-                start_index = (closeparent - sess->contbuffer) + 1;
+                    /* still more body to come */
+                    if (toskip >= bytes_rem) {
+                        return 0;
+                    }
+                    i = j + 1 + toskip;
+                } else {
+                    i++;
+                }
             } else {
-                /* None of the above tokens are present, so we must need
-                 * more data to finish parsing...
-                 */
-
-                /* Nothing to do, just make sure found remains NULL */
-                found = NULL;
-                break;
+                i++;
             }
         }
-
-        /* Always update remaining before looping again! */
-        rem = sess->contbufused - start_index;
-    }
-
-    regfree(&regex);
-    if (found) {
-        /* +2 because we have to move past the \r\n, naturally */
-        sess->contbufread = (found - sess->contbuffer) + 2;
-        return 1;
     }
     return 0;
 }
@@ -1549,7 +1527,7 @@ static int find_reply_end(openli_email_worker_t *state,
     } else if (strcasecmp(comm->imap_command, "AUTHENTICATE") == 0 ||
             strcasecmp(comm->imap_command, "LOGIN") == 0) {
         sess->login_time = timestamp;
-        complete_imap_authentication(state, sess, imapsess);
+        complete_imap_authentication(state, comm, sess, imapsess);
     } else if (strcasecmp(comm->imap_command, "FETCH") == 0 ||
             strcasecmp(comm->imap_command, "UID FETCH") == 0) {
 
@@ -1776,6 +1754,9 @@ static int read_imap_while_auth_state(emailsession_t *sess,
                 }
                 free(authmsg);
             }
+            if (r > 0) {
+                sess->currstate = OPENLI_IMAP_STATE_AUTH_REPLY;
+            }
             return r;
         }
         sess->currstate = OPENLI_IMAP_STATE_AUTH_REPLY;
@@ -1843,13 +1824,17 @@ static int read_imap_while_idle_state(emailsession_t *sess,
      *      of "DONE" as a separate server->client CC, then add the
      *      "DONE" as a client->server CC.
      */
-    found = (uint8_t *)strstr((const char *)msgstart, "\r\nDONE\r\n");
+    found = (uint8_t *)strstr((const char *)imapsess->contbuffer +
+            imapsess->reply_start, "\r\nDONE\r\n");
     if (!found) {
         return 0;
     }
 
     idle_server_length = (found + 2 - imapsess->contbuffer) -
             imapsess->reply_start;
+    if (idle_server_length < 0) {
+        return 0;
+    }
 
     imapsess->contbufread = (found - imapsess->contbuffer) + 8;
 
@@ -2138,6 +2123,16 @@ int update_imap_session_by_ingestion(openli_email_worker_t *state,
         imapsess->idle_command_index = -1;
         imapsess->auth_command_index = -1;
 
+        imapsess->decompress_client.inbuffer = NULL;
+        imapsess->decompress_client.inbufsize = 0;
+        imapsess->decompress_client.inwriteoffset = 0;
+        imapsess->decompress_client.inreadoffset = 0;
+        imapsess->decompress_client.outbuffer = NULL;
+        imapsess->decompress_client.outbufsize = 0;
+        imapsess->decompress_client.outreadoffset = 0;
+        imapsess->decompress_client.total_in = 0;
+        imapsess->decompress_client.total_out = 0;
+
         imapsess->decompress_server.inbuffer = NULL;
         imapsess->decompress_server.inbufsize = 0;
         imapsess->decompress_server.inwriteoffset = 0;
@@ -2145,6 +2140,8 @@ int update_imap_session_by_ingestion(openli_email_worker_t *state,
         imapsess->decompress_server.outbuffer = NULL;
         imapsess->decompress_server.outbufsize = 0;
         imapsess->decompress_server.outreadoffset = 0;
+        imapsess->decompress_server.total_in = 0;
+        imapsess->decompress_server.total_out = 0;
 
         imapsess->deflate_ccs = NULL;
         imapsess->deflate_ccs_size = 0;
@@ -2205,6 +2202,28 @@ int update_imap_session_by_ingestion(openli_email_worker_t *state,
 
     if (sess->currstate == OPENLI_IMAP_STATE_SESSION_OVER) {
         return 1;
+    }
+
+    if (sess->currstate != OPENLI_IMAP_STATE_IGNORING &&
+            imapsess->reply_start == 0 && imapsess->auth_read_from == 0) {
+        size_t min_off, rem;
+        if (imapsess->contbufread < imapsess->next_comm_start) {
+            min_off = imapsess->contbufread;
+        } else {
+            min_off = imapsess->next_comm_start;
+        }
+
+        if (min_off >= 65536) {
+            rem = imapsess->contbufused - min_off;
+            if (rem > 0) {
+                memmove(imapsess->contbuffer, imapsess->contbuffer + min_off,
+                        rem);
+            }
+            imapsess->contbuffer[rem] = '\0';
+            imapsess->contbufused = rem;
+            imapsess->contbufread -= min_off;
+            imapsess->next_comm_start -= min_off;
+        }
     }
 
     return 0;
