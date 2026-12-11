@@ -441,7 +441,6 @@ static void init_email_session(emailsession_t *sess,
     sess->protocol = cap->type;
     sess->currstate = 0;
     sess->compressed = 0;
-    sess->timeout_ev = NULL;
     sess->proto_state = NULL;
     sess->server_octets = 0;
     sess->client_octets = 0;
@@ -452,6 +451,7 @@ static void init_email_session(emailsession_t *sess,
     sess->ccs_sent = NULL;
     sess->iris_sent = NULL;
     sess->iricount = 0;
+    sess->expires_at = 0;
 }
 
 int extract_email_sender_from_body(char *bodycontent, char **extracted) {
@@ -460,18 +460,26 @@ int extract_email_sender_from_body(char *bodycontent, char **extracted) {
     int found = 0;
     char *lt, *gt;
     char *fromstart, *search, *next;
+    size_t copylen;
 
     memset(fromaddr, 0, 2048);
     search = bodycontent;
 
     while (search) {
         next = strstr(search, "\r\n");
-
+        if (next == NULL) {
+            return 0;
+        }
         if (strncasecmp(search, "From: ", 6) == 0) {
             if (next - search > 2048) {
                 next = search + 2048;
             }
-            memcpy(fromaddr, (search + 6), next - (search + 6));
+            if ((size_t)(next - (search + 6)) > sizeof(fromaddr) - 1) {
+                copylen = sizeof(fromaddr) - 1;
+            } else {
+                copylen = (size_t)(next - (search + 6));
+            }
+            memcpy(fromaddr, (search + 6), copylen);
             found = 1;
             break;
         }
@@ -559,8 +567,7 @@ void clear_email_sender(emailsession_t *sess) {
     }
 }
 
-static void free_email_session(openli_email_worker_t *state,
-        emailsession_t *sess) {
+static void free_email_session(emailsession_t *sess) {
     uint32_t i;
     Word_t rc;
 
@@ -573,18 +580,6 @@ static void free_email_session(openli_email_worker_t *state,
 
     clear_email_sender(sess);
     clear_email_participant_list(sess);
-
-    if (sess->timeout_ev) {
-        sync_epoll_t *ev, *found;
-        ev = (sync_epoll_t *)sess->timeout_ev;
-        HASH_FIND(hh, state->timeouts, &(ev->fd), sizeof(int), found);
-        if (found) {
-            HASH_DELETE(hh, state->timeouts, found);
-        }
-        close(ev->fd);
-        free(ev);
-
-    }
 
     if (sess->held_captured) {
         for (i = 0; i < sess->held_captured_size; i++) {
@@ -629,45 +624,26 @@ static void free_email_session(openli_email_worker_t *state,
 
 static void update_email_session_timeout(openli_email_worker_t *state,
         emailsession_t *sess) {
-    sync_epoll_t *timerev, *syncev;
-    struct itimerspec its;
+    time_t now;
 
-    if (sess->timeout_ev) {
-        timerev = (sync_epoll_t *)(sess->timeout_ev);
+    now = time(NULL);
 
-        HASH_FIND(hh, state->timeouts, &(timerev->fd), sizeof(int), syncev);
-        if (syncev) {
-            HASH_DELETE(hh, state->timeouts, syncev);
-        }
-        close(timerev->fd);
-    } else {
-        timerev = (sync_epoll_t *) calloc(1, sizeof(sync_epoll_t));
+    if (sess->login_sent == 0) {
+        sess->expires_at = now + 60;
+        return;
     }
 
     pthread_rwlock_rdlock(state->glob_config_mutex);
     if (sess->protocol == OPENLI_EMAIL_TYPE_SMTP) {
-        its.it_value.tv_sec = state->timeout_thresholds->smtp * 60;
+        sess->expires_at = now + state->timeout_thresholds->smtp * 60;
     } else if (sess->protocol == OPENLI_EMAIL_TYPE_POP3) {
-        its.it_value.tv_sec = state->timeout_thresholds->pop3 * 60;
+        sess->expires_at = now + state->timeout_thresholds->pop3 * 60;
     } else if (sess->protocol == OPENLI_EMAIL_TYPE_IMAP) {
-        its.it_value.tv_sec = state->timeout_thresholds->imap * 60;
+        sess->expires_at = now + state->timeout_thresholds->imap * 60;
     } else {
-        its.it_value.tv_sec = 600;
+        sess->expires_at = now + 600;
     }
     pthread_rwlock_unlock(state->glob_config_mutex);
-
-    its.it_value.tv_nsec = 0;
-    its.it_interval.tv_sec = 0;
-    its.it_interval.tv_nsec = 0;
-
-    sess->timeout_ev = (void *)timerev;
-    timerev->fdtype = 0;
-    timerev->fd = timerfd_create(CLOCK_MONOTONIC, 0);
-    timerfd_settime(timerev->fd, 0, &its, NULL);
-
-    timerev->ptr = sess;
-    HASH_ADD_KEYPTR(hh, state->timeouts, &(timerev->fd), sizeof(int), timerev);
-
 }
 
 void free_captured_email(openli_email_captured_t *cap) {
@@ -1221,9 +1197,9 @@ static int find_and_update_active_session(openli_email_worker_t *state,
         openli_email_captured_t *cap) {
 
     char sesskey[256];
-    emailsession_t *sess;
+    emailsession_t *sess, *iter, *tmp;
     int r = 0;
-    size_t i;
+    size_t i, activecnt;
 
     if (cap->session_id == NULL) {
         logger(LOG_INFO,
@@ -1237,12 +1213,43 @@ static int find_and_update_active_session(openli_email_worker_t *state,
 
     HASH_FIND(hh, state->activesessions, sesskey, strlen(sesskey), sess);
     if (!sess) {
+        activecnt = HASH_CNT(hh, state->activesessions);
+        if (activecnt >= MAX_ACTIVE_EMAIL_SESSIONS) {
+            HASH_ITER(hh, state->activesessions, iter, tmp) {
+                if (iter->login_sent != 0) {
+                    // authenticated session, don't evict it
+                    continue;
+                }
+                HASH_DELETE(hh, state->activesessions, iter);
+                free_email_session(iter);
+
+                activecnt --;
+                if (activecnt < MAX_ACTIVE_EMAIL_SESSIONS) {
+                    break;
+                }
+            }
+        }
+
+        if (activecnt >= MAX_ACTIVE_EMAIL_SESSIONS) {
+            // all active sessions are authenticated? No space for this
+            // session then...
+            logger(LOG_INFO,
+                    "OpenLI: error creating email session -- too many active sessions already being tracked by worker %d (%u is the maximum)",
+                    state->emailid, MAX_ACTIVE_EMAIL_SESSIONS);
+            free_captured_email(cap);
+            return 0;
+        }
         sess = calloc(1, sizeof(emailsession_t));
         init_email_session(sess, cap, sesskey, state);
-        HASH_ADD_KEYPTR(hh, state->activesessions, sess->key,
-                strlen(sess->key), sess);
 
+    } else {
+        // by deleting and re-adding, we maintain the session map in LRU
+        // order
+        HASH_DELETE(hh, state->activesessions, sess);
     }
+    HASH_ADD_KEYPTR(hh, state->activesessions, sess->key,
+            strlen(sess->key), sess);
+
 
     update_email_session_timeout(state, sess);
 
@@ -1303,11 +1310,11 @@ static int find_and_update_active_session(openli_email_worker_t *state,
                     email_type_to_string(cap->type), sess->key);
 
             HASH_DELETE(hh, state->activesessions, sess);
-            free_email_session(state, sess);
+            free_email_session(sess);
             return r;
         } else if (r == 1) {
             HASH_DELETE(hh, state->activesessions, sess);
-            free_email_session(state, sess);
+            free_email_session(sess);
             return r;
         }
         free_captured_email(cap);
@@ -1407,50 +1414,28 @@ static int process_ingested_capture(openli_email_worker_t *state) {
 
 static void email_worker_main(openli_email_worker_t *state) {
 
-    emailsession_t **expired = NULL;
     int x;
-    int topoll_req;
-    sync_epoll_t *ev, *tmp;
+    zmq_pollitem_t topoll[3];
+    time_t now, last_expire;
+    emailsession_t *iter, *itertmp;
 
     logger(LOG_INFO, "OpenLI: starting email processing thread %d",
             state->emailid);
+    last_expire = 0;
 
     /* TODO add other consumer sockets to topoll */
 
     while (1) {
-        topoll_req = 3 + HASH_CNT(hh, state->timeouts);
+        topoll[0].socket = state->zmq_ii_sock;
+        topoll[0].events = ZMQ_POLLIN;
 
-        if (topoll_req > state->topoll_size) {
-            if (state->topoll) {
-                free(state->topoll);
-            }
-            if (expired) {
-                free(expired);
-            }
-            state->topoll = calloc(topoll_req, sizeof(zmq_pollitem_t));
-            state->topoll_size = topoll_req;
-            expired = calloc(topoll_req, sizeof(emailsession_t *));
-        }
+        topoll[1].socket = state->zmq_ingest_recvsock;
+        topoll[1].events = ZMQ_POLLIN;
 
-        state->topoll[0].socket = state->zmq_ii_sock;
-        state->topoll[0].events = ZMQ_POLLIN;
+        topoll[2].socket = state->zmq_colthread_recvsock;
+        topoll[2].events = ZMQ_POLLIN;
 
-        state->topoll[1].socket = state->zmq_ingest_recvsock;
-        state->topoll[1].events = ZMQ_POLLIN;
-
-        state->topoll[2].socket = state->zmq_colthread_recvsock;
-        state->topoll[2].events = ZMQ_POLLIN;
-
-        x = 3;
-        HASH_ITER(hh, state->timeouts, ev, tmp) {
-            state->topoll[x].socket = NULL;
-            state->topoll[x].fd = ev->fd;
-            state->topoll[x].events = ZMQ_POLLIN;
-            expired[x] = (emailsession_t *)(ev->ptr);
-            x++;
-        }
-
-        if ((x = zmq_poll(state->topoll, topoll_req, 50)) < 0) {
+        if ((x = zmq_poll(topoll, 3, 50)) < 0) {
             if (errno == EINTR) {
                 continue;
             }
@@ -1458,52 +1443,49 @@ static void email_worker_main(openli_email_worker_t *state) {
             return;
         }
 
-        if (x == 0) {
-            continue;
-        }
 
-        if (state->topoll[0].revents & ZMQ_POLLIN) {
+        if (topoll[0].revents & ZMQ_POLLIN) {
             /* message from the sync thread */
             x = process_sync_thread_message(state);
             if (x < 0) {
                 break;
             }
-            state->topoll[0].revents = 0;
+            topoll[0].revents = 0;
         }
 
-        if (state->topoll[1].revents & ZMQ_POLLIN) {
+        if (topoll[1].revents & ZMQ_POLLIN) {
             /* message from the email ingesting thread */
             x = process_ingested_capture(state);
             if (x < 0) {
                 break;
             }
-            state->topoll[1].revents = 0;
+            topoll[1].revents = 0;
         }
 
-        if (state->topoll[2].revents & ZMQ_POLLIN) {
+        if (topoll[2].revents & ZMQ_POLLIN) {
             /* captured packet from a collector thread */
             x = process_received_packet(state);
             if (x < 0) {
                 break;
             }
-            state->topoll[2].revents = 0;
+            topoll[2].revents = 0;
         }
 
-        for (x = 3; x < topoll_req; x++) {
-            emailsession_t *sessfound;
+        now = time(NULL);
+        if (last_expire == 0) {
+            last_expire = now;
+        }
 
-            if (state->topoll[x].revents & ZMQ_POLLIN) {
-                HASH_FIND(hh, state->activesessions, expired[x]->key,
-                        strlen(expired[x]->key), sessfound);
-                if (sessfound) {
-                    HASH_DELETE(hh, state->activesessions, sessfound);
+        if (now - last_expire >= 1) {
+            HASH_ITER(hh, state->activesessions, iter, itertmp) {
+                if (iter->expires_at <= now) {
+                    HASH_DELETE(hh, state->activesessions, iter);
+                    free_email_session(iter);
                 }
-                free_email_session(state, expired[x]);
             }
+
+            last_expire = now;
         }
-    }
-    if (expired) {
-        free(expired);
     }
 }
 
@@ -1513,7 +1495,7 @@ static void free_all_email_sessions(openli_email_worker_t *state) {
 
     HASH_ITER(hh, state->activesessions, sess, tmp) {
         HASH_DELETE(hh, state->activesessions, sess);
-        free_email_session(state, sess);
+        free_email_session(sess);
     }
 
 }
@@ -1524,7 +1506,6 @@ void *start_email_worker_thread(void *arg) {
     int x, zero = 0, hwm=2000;
     char sockname[256];
     char returnq[256];
-    sync_epoll_t *syncev, *tmp;
     openli_state_update_t recvd;
 
     state->alltargets.addresses = NULL;
@@ -1623,10 +1604,6 @@ haltemailworker:
     /* close all ZMQs */
     zmq_close(state->zmq_ii_sock);
 
-    if (state->topoll) {
-        free(state->topoll);
-    }
-
     zmq_close(state->zmq_ingest_recvsock);
     zmq_close(state->zmq_colthread_recvsock);
 
@@ -1637,13 +1614,6 @@ haltemailworker:
         zmq_close(state->zmq_packet_return);
     }
 
-    /* All timeouts should be freed when we release the active sessions,
-     * but just in case there are any left floating around...
-     */
-    HASH_ITER(hh, state->timeouts, syncev, tmp) {
-        HASH_DELETE(hh, state->timeouts, syncev);
-        free(syncev);
-    }
     if (state->fragreass) {
         destroy_ipfrag_reassembler(state->fragreass);
     }

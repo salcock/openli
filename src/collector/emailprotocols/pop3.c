@@ -421,6 +421,9 @@ static int parse_xclient_content(emailsession_t *sess,
 
     char *ptr = xcopy;
 
+    if (xcontlen < 0 || (size_t)xcontlen >= sizeof(xcopy)) {
+        return -1;
+    }
     memcpy(xcopy, xcontent, xcontlen);
     xcopy[xcontlen] = '\0';
 

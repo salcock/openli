@@ -3808,8 +3808,6 @@ int main(int argc, char *argv[]) {
 
             glob->emailworkers[i].zmq_ctxt = glob->zmq_ctxt;
             glob->emailworkers[i].zmq_packet_return = NULL;
-            glob->emailworkers[i].topoll = NULL;
-            glob->emailworkers[i].topoll_size = 0;
             glob->emailworkers[i].fragreass = NULL;
             glob->emailworkers[i].emailid = i;
             glob->emailworkers[i].tracker_threads = glob->seqtracker_threads;
@@ -3819,9 +3817,8 @@ int main(int argc, char *argv[]) {
             glob->emailworkers[i].zmq_ingest_recvsock = NULL;
             glob->emailworkers[i].zmq_colthread_recvsock = NULL;
             glob->emailworkers[i].zmq_ii_sock = NULL;
-	    glob->emailworkers[i].haltinfo = NULL;
+    	    glob->emailworkers[i].haltinfo = NULL;
 
-            glob->emailworkers[i].timeouts = NULL;
             glob->emailworkers[i].allintercepts = NULL;
             glob->emailworkers[i].alltargets.addresses = NULL;
             glob->emailworkers[i].alltargets.targets = NULL;

@@ -36,6 +36,8 @@
 #include "intercept.h"
 #include "collector_base.h"
 
+#define MAX_ACTIVE_EMAIL_SESSIONS 32748
+
 typedef enum {
     OPENLI_EMAIL_TYPE_UNKNOWN = 0,
     OPENLI_EMAIL_TYPE_SMTP = 1,
@@ -136,8 +138,6 @@ typedef struct openli_email_worker {
 
     void *zmq_ctxt;
     void *zmq_packet_return;
-    zmq_pollitem_t *topoll;
-    int topoll_size;
     ipfrag_reassembler_t *fragreass;
     pthread_t threadid;
     int emailid;
@@ -150,8 +150,6 @@ typedef struct openli_email_worker {
     void **zmq_fwdsocks;        /* ZMQs for publishing to forwarding threads */
     void *zmq_ingest_recvsock;      /* ZMQ for receiving from the ingestor */
     void *zmq_colthread_recvsock;   /* ZMQ for receiving from collector threads */
-
-    sync_epoll_t *timeouts;
 
     emailintercept_t *allintercepts;
     email_user_intercept_list_t alltargets;

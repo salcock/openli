@@ -34,10 +34,9 @@
 #include "intercept.h"
 #include "etsiencoding.h"
 
-static inline uint32_t job_origreq_to_encrypted_payload_type(
-        openli_encoding_job_t *job) {
+static inline uint32_t job_restype_to_encrypted_payload_type(uint8_t restype) {
 
-    switch(job->origreq->type) {
+    switch(restype) {
         case OPENLI_EXPORT_EMAILIRI:
         case OPENLI_EXPORT_EMAILCC:
             return OPENLI_ENCRYPTED_PAYLOAD_TYPE_PART2;
@@ -81,10 +80,10 @@ void etsili_destroy_encrypted_templates(Pvoid_t templates) {
 
 static int encode_preencrypt_container(wandder_encoder_t *encoder,
         wandder_encode_job_t *precomputed,
-        uint8_t *enccontent, uint16_t enclen, openli_encoding_job_t *job) {
+        uint8_t *enccontent, uint16_t enclen, uint8_t restype) {
 
     wandder_encode_job_t *jobarray[3];
-    uint32_t payloadtype = job_origreq_to_encrypted_payload_type(job);
+    uint32_t payloadtype = job_restype_to_encrypted_payload_type(restype);
 
     jobarray[0] = &(precomputed[OPENLI_PREENCODE_CSEQUENCE_2]); // Payload
     jobarray[1] = &(precomputed[OPENLI_PREENCODE_CSEQUENCE_4]); // encryptionContainer
@@ -104,9 +103,9 @@ static int encode_preencrypt_container(wandder_encoder_t *encoder,
 
 static int etsili_update_encrypted_template(
         encoded_encrypt_template_t *tplate, uint8_t *enccontent,
-        uint16_t enclen, openli_encoding_job_t *job) {
+        uint16_t enclen, uint8_t restype) {
 
-    uint32_t payloadtype = job_origreq_to_encrypted_payload_type(job);
+    uint32_t payloadtype = job_restype_to_encrypted_payload_type(restype);
     uint8_t ptype;
     assert(enclen == tplate->payloadlen);
     assert(payloadtype < 255);
@@ -121,7 +120,7 @@ static int etsili_update_encrypted_template(
 static int etsili_create_encrypted_template(wandder_encoder_t *encoder,
         wandder_encode_job_t *precomputed,
         uint8_t *enccontent, uint16_t enclen,
-        encoded_encrypt_template_t *tplate, openli_encoding_job_t *job) {
+        encoded_encrypt_template_t *tplate, uint8_t restype) {
 
     wandder_encoded_result_t *encres;
     wandder_decoder_t *dec;
@@ -138,7 +137,7 @@ static int etsili_create_encrypted_template(wandder_encoder_t *encoder,
 
     reset_wandder_encoder(encoder);
     if (encode_preencrypt_container(encoder, precomputed, enccontent,
-                enclen, job) < 0){
+                enclen, restype) < 0){
         return -1;
     }
     encres = wandder_encode_finish(encoder);
@@ -396,7 +395,7 @@ int create_preencrypted_message_body(wandder_encoder_t *encoder,
                 encoded_header_template_t *hdr_tplate,
                 uint8_t *payloadbody, uint16_t bodylen,
                 uint8_t *ipcontents, uint16_t ipclen,
-                openli_encoding_job_t *job) {
+                openli_encoding_job_t *job, uint8_t restype) {
 
     uint32_t enclen = 0;
     encoded_encrypt_template_t *tplate = NULL;
@@ -428,12 +427,13 @@ int create_preencrypted_message_body(wandder_encoder_t *encoder,
      */
     if (is_new) {
         if (etsili_create_encrypted_template(encoder, job->preencoded,
-                buf, enclen, tplate, job) < 0) {
+                buf, enclen, tplate, restype) < 0) {
             free(buf);
             return -1;
         }
     } else {
-        if (etsili_update_encrypted_template(tplate, buf, enclen, job) < 0) {
+        if (etsili_update_encrypted_template(tplate, buf, enclen,
+                restype) < 0) {
             free(buf);
             return -1;
         }
@@ -442,7 +442,7 @@ int create_preencrypted_message_body(wandder_encoder_t *encoder,
     /* We should now have a suitable header template and body template to
      * create a complete ETSI PSPDU record */
     if (create_etsi_encoded_result(res, hdr_tplate, tplate->start,
-            tplate->totallen, NULL, 0, job->origreq->type, job->liid_key) < 0) {
+            tplate->totallen, NULL, 0, restype, job->liid_key) < 0) {
         free(buf);
         return -1;
     }

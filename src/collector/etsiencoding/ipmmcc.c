@@ -311,7 +311,7 @@ int encode_templated_ipmmcc(wandder_encoder_t *encoder,
                 res, hdr_tplate,
                 ipmmcc_tplate->cc_content.cc_wrap,
                 ipmmcc_tplate->cc_content.cc_wrap_len,
-                NULL, 0, job) < 0) {
+                NULL, 0, job, job->origreq->type) < 0) {
             return -1;
         }
 

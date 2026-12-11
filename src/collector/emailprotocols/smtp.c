@@ -331,6 +331,11 @@ static int add_new_smtp_reply(smtp_cc_list_t *ccs,
         time_t timestamp) {
 
     int ind = ccs->curr_command;
+
+    if (ccs->commands == NULL || ind >= ccs->commands_size) {
+        return -1;
+    }
+
     smtp_command_t *cmd = &(ccs->commands[ind]);
 
     cmd->reply_start = reply_start;
@@ -713,17 +718,17 @@ static int find_ehlo_start(emailsession_t *mailsess, smtp_session_t *sess) {
     if (found != NULL || reversefound != NULL) {
         uint8_t *f = found ? found : reversefound;
 
-        if (mailsess->currstate != OPENLI_SMTP_STATE_EHLO_OVER) {
-            sess->command_start = f - sess->contbuffer;
-
+        sess->command_start = f - sess->contbuffer;
+        if (mailsess->currstate == OPENLI_SMTP_STATE_INIT) {
             /* Reset the preamble command list, just in case */
             sess->preambles.curr_command = 0;
             sess->preambles.last_unsent = 0;
-
-            add_new_smtp_command(&(sess->preambles), sess->command_start,
-                    SMTP_COMMAND_TYPE_EHLO, sess->next_command_index);
-            sess->next_command_index ++;
         }
+        if (add_new_smtp_command(&(sess->preambles), sess->command_start,
+                    SMTP_COMMAND_TYPE_EHLO, sess->next_command_index) < 0) {
+            return -1;
+        }
+        sess->next_command_index ++;
         return 1;
     }
 
@@ -746,9 +751,11 @@ static int save_latest_command(openli_email_worker_t *state,
     }
 
     sess->server_octets += (smtpsess->contbufread - smtpsess->reply_start);
-    add_new_smtp_command(cclist,
+    if (add_new_smtp_command(cclist,
             smtpsess->command_start, command_type,
-            smtpsess->next_command_index);
+            smtpsess->next_command_index) < 0) {
+        return -1;
+    }
     add_new_smtp_reply(cclist, smtpsess->reply_start,
             smtpsess->contbufread, smtpsess->reply_code, timestamp);
 
@@ -772,8 +779,10 @@ static int save_latest_command(openli_email_worker_t *state,
     while (pval) {
         recipient = (smtp_participant_t *)(*pval);
         if (recipient->active) {
-            add_new_smtp_command(&(recipient->ccs), smtpsess->command_start,
-                    command_type, smtpsess->next_command_index);
+            if (add_new_smtp_command(&(recipient->ccs), smtpsess->command_start,
+                    command_type, smtpsess->next_command_index) < 0) {
+                return -1;
+            }
             add_new_smtp_reply(&(recipient->ccs), smtpsess->reply_start,
                     smtpsess->contbufread, smtpsess->reply_code, timestamp);
             if (publish_now) {
@@ -1093,15 +1102,20 @@ static void data_content_over(openli_email_worker_t *state,
         sess->currstate = OPENLI_SMTP_STATE_RCPT_TO_OVER;
     }
 
-    /* Email is sent, produce CCs for all participants who are targets */
-    add_new_smtp_command(&(smtpsess->activesender->ccs),
-            smtpsess->command_start, SMTP_COMMAND_TYPE_DATA_CONTENT,
-            smtpsess->next_command_index);
-    add_new_smtp_reply(&(smtpsess->activesender->ccs), smtpsess->reply_start,
-            smtpsess->contbufread, smtpsess->reply_code, timestamp);
+    if (smtpsess->activesender) {
+        /* Email is sent, produce CCs for all participants who are targets */
+        if (add_new_smtp_command(&(smtpsess->activesender->ccs),
+                smtpsess->command_start, SMTP_COMMAND_TYPE_DATA_CONTENT,
+                smtpsess->next_command_index) < 0) {
+            return;
+        }
+        add_new_smtp_reply(&(smtpsess->activesender->ccs),
+                smtpsess->reply_start,
+                smtpsess->contbufread, smtpsess->reply_code, timestamp);
 
-    generate_smtp_ccs_from_saved(state, sess, smtpsess,
-            &(smtpsess->activesender->ccs), sess->sender.emailaddr, 1);
+        generate_smtp_ccs_from_saved(state, sess, smtpsess,
+                &(smtpsess->activesender->ccs), sess->sender.emailaddr, 1);
+    }
 
     index[0] = '\0';
     JSLF(pval, smtpsess->recipients, index);
@@ -1112,8 +1126,11 @@ static void data_content_over(openli_email_worker_t *state,
             continue;
         }
 
-        add_new_smtp_command(&(recipient->ccs), smtpsess->command_start,
-                SMTP_COMMAND_TYPE_DATA_CONTENT, smtpsess->next_command_index);
+        if (add_new_smtp_command(&(recipient->ccs), smtpsess->command_start,
+                SMTP_COMMAND_TYPE_DATA_CONTENT, smtpsess->next_command_index)
+                < 0) {
+            return;
+        }
         add_new_smtp_reply(&(recipient->ccs), smtpsess->reply_start,
                 smtpsess->contbufread, smtpsess->reply_code, timestamp);
 
@@ -1163,48 +1180,43 @@ static int mail_from_reply(openli_email_worker_t *state,
         }
 
         clear_email_participant_list(sess);
+        if (smtpsess->authenticated == 0 && sender && sender->active == 0) {
+            /* this is either a new sender or a previously
+             * inactive one, so we should send a login success IRI */
+            generate_email_login_success_iri(state, sess,
+                    sess->sender.emailaddr);
+            sess->login_sent = 1;
+            sender->active = 1;
+
+            smtpsess->activesender = sender;
+        } else {
+            sender = smtpsess->activesender;
+        }
+
+        if (sender == NULL) {
+            logger(LOG_INFO, "OpenLI: warning -- SMTP session %s appears to have no valid sender, ignoring session", sess->key);
+            smtpsess->ignore = 1;
+            return 0;
+        }
+
         if (smtpsess->last_ehlo_reply_code >= 200 &&
                 smtpsess->last_ehlo_reply_code < 300) {
 
-            if (smtpsess->authenticated == 0 && sender && sender->active == 0) {
-                /* this is either a new sender or a previously
-                 * inactive one, so we should send a login success IRI */
-                generate_email_login_success_iri(state, sess,
-                        sess->sender.emailaddr);
-                sess->login_sent = 1;
-                sender->active = 1;
-
-                /* Add the latest preamble CCs for this sender.
-                 * NOTE: a single intercept can have multiple targets, and
-                 * we don't want to send the same EHLO twice for that
-                 * intercept just because the sender has changed to a different
-                 * target address. This will be handled by the CC generation
-                 * methods.
-                 */
-                for (i = 0; i < smtpsess->preambles.curr_command; i++) {
-                    copy_smtp_command(&(sender->ccs),
-                            &(smtpsess->preambles.commands[i]));
-                }
-                smtpsess->activesender = sender;
-            } else {
-                sender = smtpsess->activesender;
+            /* Add the latest preamble CCs for this sender.
+             * NOTE: a single intercept can have multiple targets, and
+             * we don't want to send the same EHLO twice for that
+             * intercept just because the sender has changed to a different
+             * target address. This will be handled by the CC generation
+             * methods.
+             */
+            for (i = 0; i < smtpsess->preambles.curr_command; i++) {
+                copy_smtp_command(&(sender->ccs),
+                        &(smtpsess->preambles.commands[i]));
             }
-
-            if (sender == NULL) {
-                logger(LOG_INFO, "OpenLI: warning -- SMTP session %s appears to have no valid sender, ignoring session", sess->key);
-                smtpsess->ignore = 1;
-                return 0;
-            }
-
-            /* Generate the CCs for the MAIL FROM command */
-            copy_smtp_command(&(sender->ccs), &(smtpsess->last_mail_from));
-
-            /* Send the CCs */
-            /*
-            generate_smtp_ccs_from_saved(state, sess, smtpsess,
-                    &(sender->ccs), sess->sender.emailaddr, 1);
-            */
         }
+        /* Generate the CCs for the MAIL FROM command */
+        copy_smtp_command(&(sender->ccs), &(smtpsess->last_mail_from));
+
     } else {
         sess->currstate = OPENLI_SMTP_STATE_EHLO_OVER;
     }
@@ -1258,6 +1270,10 @@ static int extract_sender_from_auth_creds(emailsession_t *sess,
 
     if (smtpsess->auth_creds == NULL) {
         return 0;
+    }
+
+    if (defaultdomain == NULL) {
+        defaultdomain = "example.org";
     }
 
     if (smtpsess->auth_method == SMTP_AUTH_METHOD_LOGIN ||
@@ -1339,7 +1355,7 @@ static int authenticate_success(openli_email_worker_t *state,
     const char *defaultdomain;
 
     pthread_rwlock_rdlock(state->glob_config_mutex);
-    if (state->defaultdomain) {
+    if (state->defaultdomain && *(state->defaultdomain)) {
         defaultdomain = (const char *)(*(state->defaultdomain));
     } else {
         defaultdomain = "example.org";
@@ -1518,9 +1534,11 @@ static int process_next_smtp_state(openli_email_worker_t *state,
             if (process_auth_message(smtpsess) < 0) {
                 return -1;
             }
-            add_new_smtp_command(&(smtpsess->preambles),
+            if (add_new_smtp_command(&(smtpsess->preambles),
                     smtpsess->command_start,SMTP_COMMAND_TYPE_AUTH,
-                    smtpsess->next_command_index);
+                    smtpsess->next_command_index) < 0) {
+                return -1;
+            }
             smtpsess->next_command_index ++;
             return 1;
         } else if (r < 0) {
@@ -1545,6 +1563,9 @@ static int process_next_smtp_state(openli_email_worker_t *state,
                     return -1;
                 }
                 sess->currstate = OPENLI_SMTP_STATE_EHLO_OVER;
+            } else {
+                /* unknown reply code, ignore but move out of reply state */
+                sess->currstate = OPENLI_SMTP_STATE_EHLO_OVER;
             }
             sess->server_octets += (smtpsess->contbufread -
                     smtpsess->reply_start);
@@ -1566,9 +1587,11 @@ static int process_next_smtp_state(openli_email_worker_t *state,
             if (process_auth_credentials(smtpsess) < 0) {
                 return -1;
             }
-            add_new_smtp_command(&(smtpsess->preambles),
+            if (add_new_smtp_command(&(smtpsess->preambles),
                     smtpsess->command_start, SMTP_COMMAND_TYPE_AUTH,
-                    smtpsess->next_command_index);
+                    smtpsess->next_command_index) < 0) {
+                return -1;
+            }
             smtpsess->next_command_index ++;
             return 1;
         } else if (r < 0) {
@@ -1751,9 +1774,11 @@ static int process_next_smtp_state(openli_email_worker_t *state,
             /* May as well include the STARTTLS attempt in the preamble
              * CCs
              */
-            add_new_smtp_command(&(smtpsess->preambles),
+            if (add_new_smtp_command(&(smtpsess->preambles),
                     smtpsess->command_start, SMTP_COMMAND_TYPE_STARTTLS,
-                    smtpsess->next_command_index);
+                    smtpsess->next_command_index) < 0) {
+                return -1;
+            }
             add_new_smtp_reply(&(smtpsess->preambles),
                     smtpsess->reply_start, smtpsess->contbufread,
                     smtpsess->reply_code, timestamp);

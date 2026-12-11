@@ -535,7 +535,6 @@ struct emailsession {
     uint8_t currstate;
     uint8_t mask_credentials;
     uint8_t compressed;
-    void *timeout_ev;
     uint8_t handle_compress;
 
     void *proto_state;
@@ -543,6 +542,8 @@ struct emailsession {
     uint32_t held_captured_size;
     uint32_t next_expected_captured;
     uint8_t sender_validated_etsivalue;
+
+    time_t expires_at;
 
     Pvoid_t ccs_sent;
     Pvoid_t iris_sent;
