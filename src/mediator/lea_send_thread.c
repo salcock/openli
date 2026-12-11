@@ -762,7 +762,7 @@ static int agency_thread_epoll_event(lea_thread_state_t *state,
             if (ret == -1) {
                 /* Something went wrong, disconnect and try again */
                 disconnect_handover(ho);
-                ret = 0;
+                ret = 1;
             }
             break;
         default:

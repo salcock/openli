@@ -1065,7 +1065,8 @@ static int process_received_data(coll_recv_t *col, uint8_t *msgbody,
     uint16_t liidlen;
     col_known_liid_t *known;
 
-    extract_liid_from_exported_msg(msgbody, msglen, liidstr, 65536, &liidlen);
+    extract_liid_from_exported_msg(msgbody, msglen, liidstr, sizeof(liidstr),
+            &liidlen);
 
     if (liidlen > 2) {
         liidlen -= 2;

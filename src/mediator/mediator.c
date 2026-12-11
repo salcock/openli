@@ -392,6 +392,18 @@ static void prepare_mediator_state(mediator_state_t *state) {
     return;
 }
 
+/** Closes the socket that is listening for collector connections and
+ *  drops any collectors that are connected through it.
+ *
+ *  @param currstate            The global state for the mediator
+ */
+static inline void halt_listening_socket(mediator_state_t *currstate) {
+
+    /* Close listen socket and disable epoll event */
+    remove_openli_fdevent(currstate->listenerev);
+    currstate->listenerev = NULL;
+}
+
 /** Updates the shared configuration for the LEA send threads and tells those
  *  threads to update their own local copies of this configuration.
  *
@@ -492,6 +504,7 @@ static inline void drop_provisioner(mediator_state_t *currstate) {
  */
 static int start_collector_listener(mediator_state_t *state) {
     int sockfd;
+    openli_epoll_ev_t *newlistener;
 
     /* Creates a listening socket using the method from utils.c */
     sockfd = create_listener(state->listenaddr, state->listenport,
@@ -501,12 +514,16 @@ static int start_collector_listener(mediator_state_t *state) {
     }
 
     /* Create and register an epoll event for the listening socket */
-    state->listenerev = create_openli_fdevent(state->epoll_fd,
+    newlistener = create_openli_fdevent(state->epoll_fd,
             NULL, OPENLI_EPOLL_COLL_CONN, sockfd, EPOLLIN);
 
-    if (state->listenerev == NULL) {
+    if (newlistener == NULL) {
         close(sockfd);
         return -1;
+    }
+    if (state->listenerev) {
+        halt_listening_socket(state);
+        state->listenerev = newlistener;
     }
 
     return sockfd;
@@ -574,6 +591,12 @@ static int receive_lea_withdrawal(mediator_state_t *state, uint8_t *msgbody,
         return -1;
     }
 
+    if (lea->agencyid == NULL) {
+        logger(LOG_INFO, "OpenLI Mediator: received invalid LEA withdrawal from provisioner, agencyid is missing.");
+        free_liagency(lea);
+        return -1;
+    }
+
     if (state->provisioner.disable_log == 0) {
         logger(LOG_INFO, "OpenLI Mediator: received LEA withdrawal for %s.",
                 lea->agencyid);
@@ -605,6 +628,12 @@ static int receive_lea_announce(mediator_state_t *state, uint8_t *msgbody,
             logger(LOG_INFO,
                 "OpenLI Mediator: received invalid LEA announcement from provisioner.");
         }
+        free_liagency(lea);
+        return -1;
+    }
+
+    if (lea->agencyid == NULL) {
+        logger(LOG_INFO, "OpenLI Mediator: received invalid LEA withdrawal from provisioner, agencyid is missing.");
         free_liagency(lea);
         return -1;
     }
@@ -653,6 +682,10 @@ static int send_mediator_listen_details(mediator_state_t *state,
     char listenname[NI_MAXHOST];
     int ret;
 
+    if (state->listenerev == NULL) {
+        return 0;
+    }
+
     memset(&sa, 0, sizeof(sa));
     meddeets.mediatorid = state->mediatorid;
 
@@ -681,18 +714,6 @@ static int send_mediator_listen_details(mediator_state_t *state,
 
     return send_mediator_details_to_provisioner(&(state->provisioner),
             &meddeets, justcreated);
-}
-
-/** Closes the socket that is listening for collector connections and
- *  drops any collectors that are connected through it.
- *
- *  @param currstate            The global state for the mediator
- */
-static inline void halt_listening_socket(mediator_state_t *currstate) {
-
-    /* Close listen socket and disable epoll event */
-    remove_openli_fdevent(currstate->listenerev);
-    currstate->listenerev = NULL;
 }
 
 /** Parses an updated "jsonconfig" received from the provisioner and
@@ -809,6 +830,11 @@ static int receive_hi1_notification(mediator_state_t *state, uint8_t *msgbody,
         goto freehi1;
     }
 
+    if (ndata->agencyid == NULL) {
+        logger(LOG_INFO, "OpenLI Mediator: received invalid HI1 notification from provisioner, agencyid is missing.");
+        ret = -1;
+        goto freehi1;
+    }
     /* Forward the notification on to the appropriate LEA thread, which will
      * encode the notification and forward it to the agency via HI2
      */
