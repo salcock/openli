@@ -929,6 +929,11 @@ static int parse_received_x2x3_msg(x_input_t *xinp, x_input_client_t *client) {
     hlen = ntohl(hdr->hdrlength);
     plen = ntohl(hdr->payloadlength);
 
+    if (hlen < sizeof(x2x3_base_header_t)) {
+        // hlen is invalid?
+        goto parsingfailure;
+    }
+
     if (hlen + plen < hlen || hlen + plen < plen) {
         // integer overflow -- lengths are probably bogus
         goto parsingfailure;
@@ -954,7 +959,7 @@ static int parse_received_x2x3_msg(x_input_t *xinp, x_input_client_t *client) {
         case X2X3_PDUTYPE_X2:
             if (handle_x2_pdu(xinp, hdr, hlen, plen, cond_attrs,
                         client->clientip) < 0) {
-                logger(LOG_INFO, "OpenLI: X2X3 thread %s has been unable to parse an X2 PDU from %s", client->clientip);
+                logger(LOG_INFO, "OpenLI: X2X3 thread %s has been unable to parse an X2 PDU from %s", xinp->identifier, client->clientip);
                 goto parsingfailure;
             }
             break;
@@ -962,7 +967,7 @@ static int parse_received_x2x3_msg(x_input_t *xinp, x_input_client_t *client) {
         case X2X3_PDUTYPE_X3:
             if (handle_x3_pdu(xinp, hdr, hlen, plen, cond_attrs,
                         client->clientip) < 0) {
-                logger(LOG_INFO, "OpenLI: X2X3 thread %s has been unable to parse an X3 PDU from %s", client->clientip);
+                logger(LOG_INFO, "OpenLI: X2X3 thread %s has been unable to parse an X3 PDU from %s", xinp->identifier, client->clientip);
                 goto parsingfailure;
             }
             break;
@@ -997,7 +1002,7 @@ static int parse_received_x2x3_msg(x_input_t *xinp, x_input_client_t *client) {
             break;
 
         default:
-            logger(LOG_INFO, "OpenLI: X2X3 thread %s has received a unexpected PDU type from %s: %u", xinp->identifier, pdutype, client->clientip);
+            logger(LOG_INFO, "OpenLI: X2X3 thread %s has received a unexpected PDU type from %s: %u", xinp->identifier, client->clientip, pdutype);
             goto parsingfailure;
     }
 

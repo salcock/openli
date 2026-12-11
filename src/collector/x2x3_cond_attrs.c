@@ -295,6 +295,10 @@ int parse_x2x3_conditional_attributes(uint8_t *hdrstart, uint32_t hlen,
 
     while (parsed < hlen) {
 
+        if (hlen - parsed < 2 * sizeof(uint16_t)) {
+            return -1;
+        }
+
         attrtype = ntohs(*((uint16_t *)ptr));
         ptr += sizeof(uint16_t);
 
