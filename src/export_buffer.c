@@ -165,6 +165,16 @@ void rewind_export_buffer(export_buffer_t *buf) {
         if (rcint != 0) {
             amount = buf->reader->read_pos - (uint32_t)index;
             buf->reader->read_pos = (uint32_t)index;
+            if (buf->reader->dead_pos > buf->reader->read_pos) {
+                buf->reader->dead_pos = buf->reader->read_pos;
+                if (buf->deadwindow > 0) {
+                    if (buf->retained_sent_bytes >= amount) {
+                        buf->retained_sent_bytes -= amount;
+                    } else {
+                        buf->retained_sent_bytes = 0;
+                    }
+                }
+            }
             buf->total_buffered += amount;
         }
     }
@@ -307,6 +317,7 @@ static inline void post_transmit(export_buffer_t *buf) {
     uint32_t in_head;
 
     while (buf->head != NULL && buf->head != buf->tail &&
+            buf->head != buf->reader &&
             buf->retained_sent_bytes > buf->deadwindow) {
 
         excess = buf->retained_sent_bytes - buf->deadwindow;
